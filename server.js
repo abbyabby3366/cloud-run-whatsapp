@@ -73,6 +73,73 @@ const redisOptions = {
 };
 const sessionId = process.env.BAILEYS_AUTH_ID || "baileys_session";
 
+// Chatted personal contacts store (memory cache + Redis persistence)
+const chattedContactsCache = new Map();
+
+async function recordChatContact({ number, name = "", timestamp = new Date().toISOString() }) {
+  if (!number) return;
+
+  let raw = String(number).trim();
+  // Exclude group chats, communities, newsletters, and broadcast status updates
+  if (raw.endsWith("@g.us") || raw.endsWith("@newsletter") || raw.includes("status@broadcast")) {
+    return;
+  }
+  if (raw.endsWith("@s.whatsapp.net")) {
+    raw = raw.split("@")[0];
+  }
+  const cleanNumber = raw.replace(/[^\d]/g, "");
+  // Standard personal phone numbers must have at least 7 digits
+  if (!cleanNumber || cleanNumber.length < 7) return;
+
+  const redisKey = `${sessionId}:chatted_contacts`;
+
+  let existing = chattedContactsCache.get(cleanNumber);
+  if (!existing) {
+    existing = {
+      number: cleanNumber,
+      name: name || "",
+      firstSeen: timestamp,
+      lastActive: timestamp,
+      messageCount: 1,
+    };
+  } else {
+    existing.lastActive = timestamp;
+    if (name && (!existing.name || existing.name === "Unknown")) {
+      existing.name = name;
+    }
+    existing.messageCount = (existing.messageCount || 0) + 1;
+  }
+
+  chattedContactsCache.set(cleanNumber, existing);
+
+  if (authRedisClient) {
+    try {
+      await authRedisClient.hset(redisKey, cleanNumber, JSON.stringify(existing));
+    } catch (err) {
+      logger.warn({ err }, "Failed to save personal chat contact to Redis");
+    }
+  }
+}
+
+async function loadChattedContactsFromRedis() {
+  if (!authRedisClient) return;
+  try {
+    const redisKey = `${sessionId}:chatted_contacts`;
+    const data = await authRedisClient.hgetall(redisKey);
+    if (data) {
+      for (const [num, jsonStr] of Object.entries(data)) {
+        try {
+          const parsed = JSON.parse(jsonStr);
+          chattedContactsCache.set(num, parsed);
+        } catch (e) {}
+      }
+      logger.info(`Loaded ${chattedContactsCache.size} personal chatted contacts from Redis`);
+    }
+  } catch (err) {
+    logger.warn({ err }, "Error loading chatted contacts from Redis");
+  }
+}
+
 async function connectToWhatsApp() {
   if (isConnecting) {
     logger.warn("Already attempting to connect to WhatsApp, ignoring request");
@@ -120,7 +187,44 @@ async function connectToWhatsApp() {
     sock.ev.on("creds.update", saveCreds);
 
     sock.ev.on("messages.upsert", async (m) => {
+      try {
+        for (const msg of m.messages || []) {
+          if (!msg.message) continue;
+          const remoteJid = msg.key?.remoteJid;
+          if (!remoteJid || remoteJid.endsWith("@g.us") || remoteJid.endsWith("@newsletter") || remoteJid === "status@broadcast") {
+            continue;
+          }
+          const num = remoteJid.split("@")[0];
+          const pushName = msg.pushName || "";
+          const ts = msg.messageTimestamp
+            ? new Date(Number(msg.messageTimestamp) * 1000).toISOString()
+            : new Date().toISOString();
+          await recordChatContact({ number: num, name: pushName, timestamp: ts });
+        }
+      } catch (e) {
+        logger.warn({ e }, "Error tracking contact in messages.upsert");
+      }
+
       await handleIncomingMessages(sock, m);
+    });
+
+    sock.ev.on("messaging-history.sync", async (history) => {
+      try {
+        for (const chat of history.chats || []) {
+          if (chat.id && chat.id.endsWith("@s.whatsapp.net")) {
+            const num = chat.id.split("@")[0];
+            await recordChatContact({ number: num, name: chat.name || chat.notify || "" });
+          }
+        }
+        for (const msg of history.messages || []) {
+          if (msg.key?.remoteJid?.endsWith("@s.whatsapp.net")) {
+            const num = msg.key.remoteJid.split("@")[0];
+            await recordChatContact({ number: num, name: msg.pushName || "" });
+          }
+        }
+      } catch (e) {
+        logger.warn({ e }, "Error in messaging-history.sync contact tracking");
+      }
     });
 
     sock.ev.on("connection.update", async (update) => {
@@ -160,6 +264,7 @@ async function connectToWhatsApp() {
         clientStatus = "ready";
         qrCodeData = null;
         connectedNumber = sock.user.id.split(":")[0];
+        await loadChattedContactsFromRedis();
         await sock.sendPresenceUpdate("unavailable");
         io.emit("status", { status: clientStatus, connectedNumber, sessionId });
       }
@@ -384,6 +489,8 @@ app.post("/api/send-message", upload.array("images"), async (req, res) => {
       }
     }
 
+    await recordChatContact({ number: formattedId });
+
     res.json({
       success: true,
       message: `Successfully sent ${message ? "message" : ""} ${files.length > 0 ? "and " + files.length + " image(s)" : ""}`,
@@ -434,6 +541,7 @@ app.post("/api/external/send-message", async (req, res) => {
 
     // Send the message
     const result = await sock.sendMessage(formattedId, { text: message });
+    await recordChatContact({ number: formattedId });
 
     res.json({
       success: true,
@@ -500,6 +608,7 @@ app.post("/otp", async (req, res) => {
     const result = await sock.sendMessage(formattedNumber, {
       text: otpMessage,
     });
+    await recordChatContact({ number: formattedNumber });
 
     console.log("OTP message sent successfully:", {
       sessionId,
@@ -624,6 +733,8 @@ Jio8 Customer Support`;
         });
     }
 
+    await recordChatContact({ number: formattedNumber, name: fullName });
+
     console.log("Initiate message sent successfully:", {
       sessionId,
       phoneNumber,
@@ -648,6 +759,49 @@ Jio8 Customer Support`;
       error: "Failed to send initiate message",
       details: error.message,
     });
+  }
+});
+
+// CSV Export Endpoint for personal phone numbers that have chatted
+app.get("/api/export-contacts-csv", async (req, res) => {
+  try {
+    await loadChattedContactsFromRedis();
+    const contactsList = Array.from(chattedContactsCache.values());
+
+    // Sort by last active date descending
+    contactsList.sort(
+      (a, b) => new Date(b.lastActive || 0) - new Date(a.lastActive || 0),
+    );
+
+    const csvRows = [
+      ["Phone Number", "Name", "First Seen", "Last Active", "Message Count"].join(","),
+    ];
+
+    for (const c of contactsList) {
+      const formattedNum = `+${c.number}`;
+      const escapedName = `"${(c.name || "Unknown").replace(/"/g, '""')}"`;
+      const firstSeen = c.firstSeen ? `"${c.firstSeen}"` : '""';
+      const lastActive = c.lastActive ? `"${c.lastActive}"` : '""';
+      const count = c.messageCount || 1;
+
+      csvRows.push(
+        [formattedNum, escapedName, firstSeen, lastActive, count].join(","),
+      );
+    }
+
+    const csvContent = csvRows.join("\r\n");
+
+    res.setHeader("Content-Type", "text/csv; charset=utf-8");
+    res.setHeader(
+      "Content-Disposition",
+      'attachment; filename="whatsapp_chatted_contacts.csv"',
+    );
+    res.status(200).send(csvContent);
+  } catch (error) {
+    logger.error("Error generating contacts CSV:", error);
+    res
+      .status(500)
+      .json({ error: "Failed to export contacts CSV", details: error.message });
   }
 });
 
