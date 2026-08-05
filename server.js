@@ -109,16 +109,21 @@ async function recordChatContact({ number, name = "", timestamp = null, isRealMe
   if (!number) return;
 
   let raw = String(number).trim();
-  // Exclude group chats, communities, newsletters, and broadcast status updates
-  if (raw.endsWith("@g.us") || raw.endsWith("@newsletter") || raw.includes("status@broadcast")) {
+  // Exclude group chats, communities, newsletters, WhatsApp LID internal IDs (@lid), and broadcast status updates
+  if (
+    raw.endsWith("@g.us") ||
+    raw.endsWith("@newsletter") ||
+    raw.endsWith("@lid") ||
+    raw.includes("status@broadcast")
+  ) {
     return;
   }
   if (raw.endsWith("@s.whatsapp.net")) {
     raw = raw.split("@")[0];
   }
   const cleanNumber = raw.replace(/[^\d]/g, "");
-  // Standard personal phone numbers must have at least 7 digits
-  if (!cleanNumber || cleanNumber.length < 7) return;
+  // Standard personal phone numbers are between 7 and 13 digits (LID internal IDs are 14-15 digits)
+  if (!cleanNumber || cleanNumber.length < 7 || cleanNumber.length > 13) return;
 
   const redisKey = `${sessionId}:chatted_contacts`;
 
@@ -165,6 +170,11 @@ async function loadChattedContactsFromRedis() {
     if (data) {
       for (const [num, jsonStr] of Object.entries(data)) {
         try {
+          // Filter out bad LIDs (>13 digits or invalid numbers) and purge them from Redis
+          if (!num || num.length > 13 || num.length < 7) {
+            await authRedisClient.hdel(redisKey, num);
+            continue;
+          }
           const parsed = JSON.parse(jsonStr);
           // Clean up old mass-imprinted server startup timestamps from earlier bug
           if (parsed.lastActive && parsed.lastActive.startsWith("2026-08-05T06:52")) {
@@ -836,8 +846,8 @@ app.get("/api/export-contacts-csv", async (req, res) => {
     ];
 
     for (const c of contactsList) {
-      // Tab-prefixed phone string (\t+60123456789) prevents Excel scientific notation (6.01E+11) cleanly
-      const formattedNum = `"\t+${c.number}"`;
+      // Excel text formula syntax (""=""...+number""""") forces Excel to evaluate as text without 6.01E+11 scientific notation
+      const formattedNum = `"=""+${c.number}"""`;
       const escapedName = `"${(c.name || "Unknown").replace(/"/g, '""')}"`;
       const lastInteraction = c.lastActive ? `"${formatDateTime(c.lastActive)}"` : '"null"';
       const count = c.messageCount || 1;
