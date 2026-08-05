@@ -3,6 +3,7 @@ FROM node:22-slim
 
 # Install system dependencies for WhatsApp Web.js/Baileys
 RUN apt-get update && apt-get install -y \
+    curl \
     wget \
     ca-certificates \
     fonts-liberation \
@@ -48,7 +49,7 @@ WORKDIR /app
 COPY package*.json ./
 
 # Install dependencies
-RUN npm ci --only=production
+RUN npm ci --omit=dev
 
 # Copy app source
 COPY . .
@@ -60,8 +61,8 @@ RUN mkdir -p uploads
 EXPOSE 8080
 
 # Health check
-HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 \
-    CMD curl -f http://localhost:8080/api/health || exit 1
+HEALTHCHECK --interval=30s --timeout=3s --start-period=10s --retries=3 \
+    CMD curl -f http://127.0.0.1:${PORT:-8080}/api/health || wget -q -O - http://127.0.0.1:${PORT:-8080}/api/health || exit 1
 
 # Start the application
 CMD ["npm", "start"]

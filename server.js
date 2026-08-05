@@ -76,7 +76,36 @@ const sessionId = process.env.BAILEYS_AUTH_ID || "baileys_session";
 // Chatted personal contacts store (memory cache + Redis persistence)
 const chattedContactsCache = new Map();
 
-async function recordChatContact({ number, name = "", timestamp = new Date().toISOString() }) {
+// Robust helper to extract ISO timestamp from Baileys timestamps (numbers, bigints, Long objects)
+function extractTimestamp(rawTs) {
+  if (!rawTs) return null;
+  let val = 0;
+  if (typeof rawTs === "number") {
+    val = rawTs;
+  } else if (typeof rawTs === "bigint") {
+    val = Number(rawTs);
+  } else if (typeof rawTs === "string" && !isNaN(Number(rawTs))) {
+    val = Number(rawTs);
+  } else if (typeof rawTs === "object" && rawTs !== null) {
+    if (typeof rawTs.toNumber === "function") {
+      try { val = rawTs.toNumber(); } catch (e) {}
+    }
+    if (!val && typeof rawTs.low === "number") {
+      val = rawTs.low;
+    }
+  }
+  if (val > 0) {
+    // If timestamp in seconds (< 1e11), convert to milliseconds
+    if (val < 1e11) val = val * 1000;
+    const d = new Date(val);
+    if (!isNaN(d.getTime()) && d.getFullYear() >= 2020) {
+      return d.toISOString();
+    }
+  }
+  return null;
+}
+
+async function recordChatContact({ number, name = "", timestamp = null, isRealMessage = false }) {
   if (!number) return;
 
   let raw = String(number).trim();
@@ -94,16 +123,23 @@ async function recordChatContact({ number, name = "", timestamp = new Date().toI
   const redisKey = `${sessionId}:chatted_contacts`;
 
   let existing = chattedContactsCache.get(cleanNumber);
+  const parsedTs = extractTimestamp(timestamp) || (typeof timestamp === "string" && timestamp.includes("T") ? timestamp : null);
+
   if (!existing) {
     existing = {
       number: cleanNumber,
       name: name || "",
-      firstSeen: timestamp,
-      lastActive: timestamp,
+      lastActive: parsedTs || null,
       messageCount: 1,
     };
   } else {
-    existing.lastActive = timestamp;
+    if (parsedTs) {
+      const newTime = new Date(parsedTs).getTime();
+      const existingTime = existing.lastActive ? new Date(existing.lastActive).getTime() : 0;
+      if (!existingTime || isNaN(existingTime) || (isRealMessage && newTime > existingTime) || newTime > existingTime) {
+        existing.lastActive = parsedTs;
+      }
+    }
     if (name && (!existing.name || existing.name === "Unknown")) {
       existing.name = name;
     }
@@ -130,6 +166,10 @@ async function loadChattedContactsFromRedis() {
       for (const [num, jsonStr] of Object.entries(data)) {
         try {
           const parsed = JSON.parse(jsonStr);
+          // Clean up old mass-imprinted server startup timestamps from earlier bug
+          if (parsed.lastActive && parsed.lastActive.startsWith("2026-08-05T06:52")) {
+            parsed.lastActive = null;
+          }
           chattedContactsCache.set(num, parsed);
         } catch (e) {}
       }
@@ -196,10 +236,8 @@ async function connectToWhatsApp() {
           }
           const num = remoteJid.split("@")[0];
           const pushName = msg.pushName || "";
-          const ts = msg.messageTimestamp
-            ? new Date(Number(msg.messageTimestamp) * 1000).toISOString()
-            : new Date().toISOString();
-          await recordChatContact({ number: num, name: pushName, timestamp: ts });
+          const ts = extractTimestamp(msg.messageTimestamp) || new Date().toISOString();
+          await recordChatContact({ number: num, name: pushName, timestamp: ts, isRealMessage: true });
         }
       } catch (e) {
         logger.warn({ e }, "Error tracking contact in messages.upsert");
@@ -210,16 +248,19 @@ async function connectToWhatsApp() {
 
     sock.ev.on("messaging-history.sync", async (history) => {
       try {
+        for (const msg of history.messages || []) {
+          const jid = msg.key?.remoteJid;
+          if (jid && jid.endsWith("@s.whatsapp.net")) {
+            const num = jid.split("@")[0];
+            const ts = extractTimestamp(msg.messageTimestamp);
+            await recordChatContact({ number: num, name: msg.pushName || "", timestamp: ts, isRealMessage: true });
+          }
+        }
         for (const chat of history.chats || []) {
           if (chat.id && chat.id.endsWith("@s.whatsapp.net")) {
             const num = chat.id.split("@")[0];
-            await recordChatContact({ number: num, name: chat.name || chat.notify || "" });
-          }
-        }
-        for (const msg of history.messages || []) {
-          if (msg.key?.remoteJid?.endsWith("@s.whatsapp.net")) {
-            const num = msg.key.remoteJid.split("@")[0];
-            await recordChatContact({ number: num, name: msg.pushName || "" });
+            const ts = extractTimestamp(chat.conversationTimestamp);
+            await recordChatContact({ number: num, name: chat.name || chat.notify || "", timestamp: ts, isRealMessage: true });
           }
         }
       } catch (e) {
@@ -762,34 +803,53 @@ Jio8 Customer Support`;
   }
 });
 
+// Helper to format ISO timestamps into clean human-readable date/time strings
+function formatDateTime(isoString) {
+  if (!isoString) return "";
+  const d = new Date(isoString);
+  if (isNaN(d.getTime())) return isoString;
+  const pad = (n) => String(n).padStart(2, "0");
+  const year = d.getFullYear();
+  const month = pad(d.getMonth() + 1);
+  const day = pad(d.getDate());
+  const hours = pad(d.getHours());
+  const minutes = pad(d.getMinutes());
+  const seconds = pad(d.getSeconds());
+  return `${year}-${month}-${day} ${hours}:${minutes}:${seconds}`;
+}
+
 // CSV Export Endpoint for personal phone numbers that have chatted
 app.get("/api/export-contacts-csv", async (req, res) => {
   try {
     await loadChattedContactsFromRedis();
     const contactsList = Array.from(chattedContactsCache.values());
 
-    // Sort by last active date descending
-    contactsList.sort(
-      (a, b) => new Date(b.lastActive || 0) - new Date(a.lastActive || 0),
-    );
+    // Sort by last active date descending (most recent interaction first, nulls at bottom)
+    contactsList.sort((a, b) => {
+      const timeA = a.lastActive ? new Date(a.lastActive).getTime() : 0;
+      const timeB = b.lastActive ? new Date(b.lastActive).getTime() : 0;
+      return timeB - timeA;
+    });
 
     const csvRows = [
-      ["Phone Number", "Name", "First Seen", "Last Active", "Message Count"].join(","),
+      ["Phone Number", "Name", "Last Interaction Time", "Message Count"].join(","),
     ];
 
     for (const c of contactsList) {
-      const formattedNum = `+${c.number}`;
+      // Tab-prefixed phone string (\t+60123456789) prevents Excel scientific notation (6.01E+11) cleanly
+      const formattedNum = `"\t+${c.number}"`;
       const escapedName = `"${(c.name || "Unknown").replace(/"/g, '""')}"`;
-      const firstSeen = c.firstSeen ? `"${c.firstSeen}"` : '""';
-      const lastActive = c.lastActive ? `"${c.lastActive}"` : '""';
+      const lastInteraction = c.lastActive ? `"${formatDateTime(c.lastActive)}"` : '"null"';
       const count = c.messageCount || 1;
 
       csvRows.push(
-        [formattedNum, escapedName, firstSeen, lastActive, count].join(","),
+        [formattedNum, escapedName, lastInteraction, count].join(","),
       );
     }
 
-    const csvContent = csvRows.join("\r\n");
+    // UTF-8 Byte Order Mark (\uFEFF) forces Excel to render UTF-8 symbols & Chinese characters correctly
+    const bom = "\uFEFF";
+    const csvContent = bom + csvRows.join("\r\n");
 
     res.setHeader("Content-Type", "text/csv; charset=utf-8");
     res.setHeader(
@@ -832,8 +892,8 @@ process.on("uncaughtException", (err) => {
 });
 
 const PORT = process.env.PORT || 8080;
-server.listen(PORT, () => {
-  logger.info(`Server running on http://localhost:${PORT}`);
-  console.log("Server running on http://localhost:8080");
+server.listen(PORT, "0.0.0.0", () => {
+  logger.info(`Server running on http://0.0.0.0:${PORT}`);
+  console.log(`Server running on port ${PORT}`);
   connectToWhatsApp();
 });
