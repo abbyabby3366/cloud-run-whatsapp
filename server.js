@@ -9,7 +9,7 @@ import "dotenv/config";
 import express from "express";
 import makeWASocket, {
   DisconnectReason,
-  fetchLatestBaileysVersion,
+  fetchLatestWaWebVersion,
   makeCacheableSignalKeyStore,
   Browsers,
 } from "baileys";
@@ -61,9 +61,76 @@ let sock = null;
 let qrCodeData = null;
 let clientStatus = "disconnected";
 let connectedNumber = null;
+let lastStatusError = null;
 let authRedisClient = null;
 let isDeletingSession = false;
 let isConnecting = false;
+let connectionGeneration = 0;
+let reconnectTimer = null;
+let reconnectAttempts = 0;
+
+let cachedWaVersion = null;
+let pendingVersionFetch = null;
+const VERSION_CACHE_TTL_MS = 60 * 60 * 1000; // 1 hour
+
+function clearCachedWaVersion() {
+  cachedWaVersion = null;
+}
+
+async function getWaWebVersion() {
+  if (cachedWaVersion && Date.now() - cachedWaVersion.fetchedAt < VERSION_CACHE_TTL_MS) {
+    return cachedWaVersion.version;
+  }
+
+  if (pendingVersionFetch) {
+    return pendingVersionFetch;
+  }
+
+  pendingVersionFetch = (async () => {
+    let lastError;
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      const { version, isLatest, error } = await fetchLatestWaWebVersion({
+        signal: AbortSignal.timeout(15_000),
+      });
+      if (isLatest) {
+        cachedWaVersion = { version, fetchedAt: Date.now() };
+        logger.info(`Fetched latest WhatsApp Web version: v${version.join(".")}`);
+        return version;
+      }
+      lastError = error;
+      if (attempt < 3) {
+        await new Promise((resolve) => setTimeout(resolve, attempt * 1000));
+      }
+    }
+
+    throw new Error(
+      `Failed to fetch latest WhatsApp Web version: ${lastError?.message || String(lastError || "unknown error")}`,
+    );
+  })();
+
+  try {
+    return await pendingVersionFetch;
+  } finally {
+    pendingVersionFetch = null;
+  }
+}
+
+function clearReconnectTimer() {
+  if (reconnectTimer) {
+    clearTimeout(reconnectTimer);
+    reconnectTimer = null;
+  }
+}
+
+function scheduleReconnect(delayMs) {
+  clearReconnectTimer();
+  reconnectTimer = setTimeout(() => {
+    reconnectTimer = null;
+    if (!isDeletingSession) {
+      connectToWhatsApp();
+    }
+  }, delayMs);
+}
 
 // Redis configuration
 const redisOptions = {
@@ -74,13 +141,26 @@ const redisOptions = {
 const sessionId = process.env.BAILEYS_AUTH_ID || "baileys_session";
 
 async function connectToWhatsApp() {
-  if (isConnecting) {
-    logger.warn("Already attempting to connect to WhatsApp, ignoring request");
+  if (isConnecting || isDeletingSession) {
+    logger.warn("Already attempting to connect or deleting session, ignoring request");
     return;
   }
+  clearReconnectTimer();
   isConnecting = true;
+  const gen = ++connectionGeneration;
 
   try {
+    // Clean up any stale socket before opening a new one
+    if (sock) {
+      try {
+        sock.ev?.removeAllListeners();
+        sock.end(undefined);
+      } catch (err) {
+        logger.warn({ err }, "Error closing previous socket");
+      }
+      sock = null;
+    }
+
     // Close previous Redis connection to prevent connection leak
     if (authRedisClient) {
       try {
@@ -102,13 +182,24 @@ async function connectToWhatsApp() {
     redis.on("error", (err) => {
       logger.error({ err }, "Auth Redis client error");
     });
-    const { version, isLatest } = await fetchLatestBaileysVersion();
 
-    logger.info(`Using Baileys v${version.join(".")}, isLatest: ${isLatest}`);
+    const version = await getWaWebVersion();
+    if (gen !== connectionGeneration || isDeletingSession) {
+      isConnecting = false;
+      try {
+        await redis.quit();
+      } catch {}
+      if (authRedisClient === redis) {
+        authRedisClient = null;
+      }
+      return;
+    }
 
-    sock = makeWASocket({
+    logger.info(`Using live WhatsApp Web v${version.join(".")}`);
+
+    const currentSock = makeWASocket({
       version,
-      printQRInTerminal: true,
+      printQRInTerminal: false,
       auth: {
         creds: state.creds,
         keys: makeCacheableSignalKeyStore(state.keys, logger),
@@ -116,14 +207,17 @@ async function connectToWhatsApp() {
       browser: Browsers.macOS("Chrome"),
       logger,
     });
+    sock = currentSock;
 
-    sock.ev.on("creds.update", saveCreds);
+    currentSock.ev.on("creds.update", saveCreds);
 
-    sock.ev.on("messages.upsert", async (m) => {
-      await handleIncomingMessages(sock, m);
+    currentSock.ev.on("messages.upsert", async (m) => {
+      if (gen !== connectionGeneration) return;
+      await handleIncomingMessages(currentSock, m);
     });
 
-    sock.ev.on("connection.update", async (update) => {
+    currentSock.ev.on("connection.update", async (update) => {
+      if (gen !== connectionGeneration) return;
       const { connection, lastDisconnect, qr } = update;
 
       if (qr) {
@@ -132,10 +226,11 @@ async function connectToWhatsApp() {
         qrcodeTerminal.generate(qr, { small: true });
 
         clientStatus = "qr_ready";
+        lastStatusError = null;
         try {
           qrCodeData = await qrcode.toDataURL(qr);
           io.emit("qr", { qr: qrCodeData });
-          io.emit("status", { status: clientStatus });
+          io.emit("status", { status: clientStatus, sessionId });
         } catch (err) {
           logger.error("Error generating QR code:", err);
         }
@@ -143,48 +238,97 @@ async function connectToWhatsApp() {
 
       if (connection === "close") {
         isConnecting = false;
+        const statusCode = lastDisconnect?.error?.output?.statusCode;
+        const closeMessage = String(lastDisconnect?.error?.message || "").replace(/[<>]/g, "");
+        if (statusCode === 405) {
+          logger.warn("Received 405 Connection Failure — clearing cached WA Web version so next reconnect fetches the latest");
+          clearCachedWaVersion();
+        }
         const shouldReconnect =
-          lastDisconnect.error?.output?.statusCode !== DisconnectReason.loggedOut && !isDeletingSession;
+          statusCode !== DisconnectReason.loggedOut && !isDeletingSession;
         logger.info(
-          { error: lastDisconnect.error, reconnecting: shouldReconnect },
+          { error: lastDisconnect?.error, statusCode, reconnecting: shouldReconnect },
           "Connection closed",
         );
         clientStatus = "disconnected";
-        io.emit("status", { status: clientStatus });
+        qrCodeData = null;
+        lastStatusError =
+          statusCode === DisconnectReason.loggedOut
+            ? "Session logged out (401). Click 'Delete Session & Reconnect' to pair a new QR code."
+            : statusCode
+              ? `Disconnected (code ${statusCode}${closeMessage ? `: ${closeMessage}` : ""})`
+              : closeMessage || null;
+        try {
+          currentSock.ev?.removeAllListeners();
+        } catch {}
+        if (sock === currentSock) {
+          sock = null;
+        }
+        io.emit("status", { status: clientStatus, sessionId, reason: lastStatusError });
         if (shouldReconnect) {
-          connectToWhatsApp();
+          const isRestartRequired = statusCode === DisconnectReason.restartRequired;
+          const delay = isRestartRequired
+            ? 500
+            : Math.min(2000 * Math.pow(2, reconnectAttempts), 30000) + Math.floor(Math.random() * 1000);
+          if (!isRestartRequired) {
+            reconnectAttempts += 1;
+          }
+          logger.info(`Scheduling WhatsApp reconnect in ${delay}ms (attempt ${reconnectAttempts}, statusCode=${statusCode ?? "unknown"})`);
+          scheduleReconnect(delay);
         }
       } else if (connection === "open") {
         isConnecting = false;
+        reconnectAttempts = 0;
+        lastStatusError = null;
         logger.info("WhatsApp connection opened successfully");
         clientStatus = "ready";
         qrCodeData = null;
-        connectedNumber = sock.user.id.split(":")[0];
-        await sock.sendPresenceUpdate("unavailable");
+        connectedNumber = currentSock.user?.id?.split(":")[0] || null;
+        try {
+          await currentSock.sendPresenceUpdate("unavailable");
+        } catch (err) {
+          logger.warn({ err }, "Failed to set unavailable presence on connect");
+        }
         io.emit("status", { status: clientStatus, connectedNumber, sessionId });
       }
     });
   } catch (err) {
     logger.error({ err }, "Failed to initialize WhatsApp connection");
     isConnecting = false;
-    // Retry connection after 5 seconds if initialization failed
-    setTimeout(() => {
-      connectToWhatsApp();
-    }, 5000);
+    clientStatus = "disconnected";
+    qrCodeData = null;
+    lastStatusError = err?.message || "Failed to initialize WhatsApp connection";
+    io.emit("status", { status: clientStatus, sessionId, error: lastStatusError });
+    if (!isDeletingSession) {
+      const delay = Math.min(5000 * Math.pow(2, reconnectAttempts), 30000);
+      reconnectAttempts += 1;
+      scheduleReconnect(delay);
+    }
   }
-
-  // We don't need any message handlers as per user request, just "send message" function.
 }
 
 // Delete session and reconnect
 app.post("/api/delete-session", async (req, res) => {
+  if (isDeletingSession) {
+    return res.status(409).json({
+      success: false,
+      error: "Session deletion already in progress",
+    });
+  }
+
+  let redis = null;
   try {
     logger.info(`Deleting session: ${sessionId}`);
     isDeletingSession = true;
+    clearReconnectTimer();
+    connectionGeneration += 1;
+    reconnectAttempts = 0;
+    isConnecting = false;
 
     // Close existing socket connection if any
     if (sock) {
       try {
+        sock.ev?.removeAllListeners();
         sock.end(undefined);
       } catch (e) {
         logger.warn("Error closing socket:", e.message);
@@ -206,10 +350,11 @@ app.post("/api/delete-session", async (req, res) => {
     clientStatus = "disconnected";
     connectedNumber = null;
     qrCodeData = null;
+    lastStatusError = null;
     io.emit("status", { status: clientStatus, sessionId });
 
     // Connect to Redis and delete all keys for this session
-    const redis = new Redis({
+    redis = new Redis({
       host: redisOptions.host,
       port: redisOptions.port,
       password: redisOptions.password,
@@ -238,10 +383,13 @@ app.post("/api/delete-session", async (req, res) => {
     } while (cursor !== "0");
 
     await redis.quit();
+    redis = null;
     logger.info(`Total Redis keys deleted: ${totalDeleted}`);
 
     // Reconnect with fresh session
-    setTimeout(() => {
+    clearReconnectTimer();
+    reconnectTimer = setTimeout(() => {
+      reconnectTimer = null;
       isDeletingSession = false;
       connectToWhatsApp();
     }, 1000);
@@ -252,6 +400,12 @@ app.post("/api/delete-session", async (req, res) => {
       deletedKeys: totalDeleted,
     });
   } catch (error) {
+    if (redis) {
+      try {
+        await redis.quit();
+      } catch {}
+    }
+    isDeletingSession = false;
     logger.error("Error deleting session:", error);
     res.status(500).json({
       success: false,
@@ -268,6 +422,7 @@ app.get("/api/status", (req, res) => {
     qrCodeAvailable: !!qrCodeData,
     connectedNumber: connectedNumber,
     sessionId: sessionId,
+    error: lastStatusError,
     timestamp: new Date().toISOString(),
   });
 });
@@ -658,7 +813,7 @@ app.get("/", (req, res) => {
 
 // Socket.IO connection handling
 io.on("connection", (socket) => {
-  socket.emit("status", { status: clientStatus, connectedNumber, sessionId });
+  socket.emit("status", { status: clientStatus, connectedNumber, sessionId, error: lastStatusError });
   if (qrCodeData) {
     socket.emit("qr", { qr: qrCodeData });
   }
