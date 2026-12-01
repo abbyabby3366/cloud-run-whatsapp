@@ -244,13 +244,85 @@
         font-size: 2rem;
       }
     }
+
+    .copy-btn {
+      position: absolute;
+      top: 10px;
+      right: 10px;
+      background: rgba(255, 255, 255, 0.15);
+      color: #fff;
+      border: 1px solid rgba(255, 255, 255, 0.3);
+      padding: 5px 12px;
+      border-radius: 6px;
+      cursor: pointer;
+      font-size: 12px;
+      transition: all 0.2s ease;
+    }
+
+    .copy-btn:hover {
+      background: rgba(255, 255, 255, 0.3);
+    }
+
+    .btn-copy-docs {
+      background: #25D366;
+      color: white;
+      border: none;
+      padding: 8px 16px;
+      border-radius: 20px;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      box-shadow: 0 2px 6px rgba(37, 211, 102, 0.3);
+      transition: all 0.2s ease;
+    }
+
+    .btn-copy-docs:hover {
+      background: #128C7E;
+      transform: translateY(-1px);
+      box-shadow: 0 4px 10px rgba(18, 140, 126, 0.35);
+    }
+
+    .btn-copy-docs:active {
+      transform: translateY(0);
+    }
+
+    .method-badge {
+      display: inline-block;
+      padding: 3px 8px;
+      border-radius: 4px;
+      font-weight: 700;
+      font-size: 11px;
+      letter-spacing: 0.5px;
+    }
+
+    .method-post {
+      background: #e3f2fd;
+      color: #1565c0;
+    }
+
+    .method-get {
+      background: #e8f5e9;
+      color: #2e7d32;
+    }
+
+    .doc-card {
+      background: #fff;
+      padding: 16px;
+      border-radius: 10px;
+      border-left: 4px solid #25D366;
+      margin-bottom: 16px;
+      box-shadow: 0 1px 4px rgba(0, 0, 0, 0.05);
+    }
   </style>
 </head>
 
 <body>
   <div class="container">
     <div class="header">
-      <h1>WhatsApp Bot v1.4</h1>
+      <h1>WhatsApp Bot v1.5</h1>
       <p>Connect and send messages via WhatsApp Web.js</p>
       <div id="apiEndpoint" style="background: rgba(37, 211, 102, 0.1); border: 1px solid #25D366; border-radius: 8px; padding: 10px; margin-top: 10px; font-size: 0.9rem; color: #25D366;">
         <strong>External API Endpoint:</strong> <code class="dynamic-url-container" style="background: rgba(37, 211, 102, 0.2); padding: 2px 4px; border-radius: 4px;"><span class="dynamic-url">Loading...</span>/api/external/send-message</code>
@@ -311,196 +383,342 @@
       <h3>Communities & Groups</h3>
       <button class="btn" id="loadGroupsBtn" style="margin-bottom: 15px;">Load Communities</button>
       <div id="groupsList" class="contacts-list"></div>
+      <div style="margin-top: 20px;">
+        <a href="/api/export-contacts-csv" download="whatsapp_chatted_contacts.csv" class="btn" style="background: #128C7E; text-decoration: none; display: block; text-align: center;">
+          📥 Export Chatted Phone Numbers (CSV)
+        </a>
+      </div>
     </div>
 
     <div id="alertContainer"></div>
 
     <!-- API Documentation Section -->
     <div id="apiDocs" class="api-docs" style="margin-top: 40px; text-align: left; background: #f8f9fa; padding: 30px; border-radius: 15px;">
-      <h3 style="color: #25D366; margin-bottom: 20px;">📖 External API Documentation</h3>
+      <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 20px; flex-wrap: wrap; gap: 10px;">
+        <h3 style="color: #25D366; margin: 0;">📖 External API Documentation</h3>
+        <button id="copyDocsBtn" onclick="copyAllDocs()" class="btn-copy-docs">
+          <span id="copyDocsIcon">📋</span> <span id="copyDocsText">Copy All Documentation</span>
+        </button>
+      </div>
 
-      <div class="api-section" style="margin-bottom: 30px;">
-        <h4 style="color: #333; margin-bottom: 15px;">Endpoint Information</h4>
-        <div style="background: #fff; padding: 15px; border-radius: 8px; border-left: 4px solid #25D366; margin-bottom: 15px;">
+      <!-- Quick Jump / Overview Badges -->
+      <div style="margin-bottom: 25px; padding: 12px; background: #fff; border-radius: 8px; border: 1px solid #e9ecef; font-size: 0.85rem; display: flex; flex-wrap: wrap; gap: 8px; align-items: center;">
+        <strong style="color: #555;">Available Endpoints:</strong>
+        <span class="method-badge method-post">POST</span> <code>/api/external/send-message</code>
+        <span class="method-badge method-post">POST</span> <code>/api/send-message</code>
+        <span class="method-badge method-post">POST</span> <code>/otp</code>
+        <span class="method-badge method-post">POST</span> <code>/initiate</code>
+        <span class="method-badge method-get">GET</span> <code>/api/status</code>
+        <span class="method-badge method-get">GET</span> <code>/api/health</code>
+        <span class="method-badge method-get">GET</span> <code>/api/contacts</code>
+        <span class="method-badge method-get">GET</span> <code>/api/groups</code>
+        <span class="method-badge method-get">GET</span> <code>/api/export-contacts-csv</code>
+      </div>
+
+      <!-- Endpoint 1: Send Message -->
+      <div class="api-section" style="margin-bottom: 35px;">
+        <h4 style="color: #333; margin-bottom: 12px; display: flex; align-items: center; gap: 8px;">
+          <span class="method-badge method-post">POST</span> 1. Send Text Message
+        </h4>
+        <div class="doc-card">
           <strong>URL:</strong> <code style="background: #f1f3f4; padding: 2px 6px; border-radius: 4px; font-family: monospace;"><span class="dynamic-url">https://your-app-url.com</span>/api/external/send-message</code><br>
-          <strong>Method:</strong> <code style="background: #e3f2fd; color: #1565c0; padding: 2px 6px; border-radius: 4px;">POST</code><br>
-          <strong>Content-Type:</strong> <code style="background: #f3e5f5; color: #6a1b9a; padding: 2px 6px; border-radius: 4px;">application/json</code>
+          <div style="margin-top: 6px;">
+            <strong>Method:</strong> <span class="method-badge method-post">POST</span> &nbsp;
+            <strong>Content-Type:</strong> <code style="background: #f3e5f5; color: #6a1b9a; padding: 2px 6px; border-radius: 4px;">application/json</code>
+          </div>
+          <p style="color: #666; font-size: 0.9rem; margin-top: 8px;">Main endpoint to programmatically send plain text messages to individual numbers, WhatsApp groups, or channels.</p>
         </div>
-      </div>
 
-      <div class="api-section" style="margin-bottom: 30px;">
-        <h4 style="color: #333; margin-bottom: 15px;">Example JSON Request</h4>
-        <div style="position: relative;">
-          <button class="copy-btn" onclick="copyToClipboard('jsonExample')">Copy JSON</button>
-          <pre id="jsonExample" style="background: #272822; color: #f8f8f2; padding: 15px; border-radius: 8px; overflow-x: auto;"><code>{
-  "number": "60122273341",
-  "message": "Hello from API!"
-}</code></pre>
-        </div>
-      </div>
-
-      <div class="api-section" style="margin-bottom: 30px;">
-        <h4 style="color: #333; margin-bottom: 15px;">Request Parameters</h4>
-        <table style="width: 100%; border-collapse: collapse; background: white; border-radius: 8px; overflow: hidden; box-shadow: 0 2px 4px rgba(0,0,0,0.1);">
+        <h5 style="color: #444; margin-bottom: 8px;">Request Parameters</h5>
+        <table style="width: 100%; border-collapse: collapse; background: white; border-radius: 8px; overflow: hidden; box-shadow: 0 1px 3px rgba(0,0,0,0.08); margin-bottom: 15px; font-size: 0.9rem;">
           <thead style="background: #25D366; color: white;">
             <tr>
-              <th style="padding: 12px; text-align: left;">Parameter</th>
-              <th style="padding: 12px; text-align: left;">Type</th>
-              <th style="padding: 12px; text-align: left;">Required</th>
-              <th style="padding: 12px; text-align: left;">Description</th>
+              <th style="padding: 10px; text-align: left;">Field</th>
+              <th style="padding: 10px; text-align: left;">Type</th>
+              <th style="padding: 10px; text-align: left;">Required</th>
+              <th style="padding: 10px; text-align: left;">Description</th>
             </tr>
           </thead>
           <tbody>
             <tr style="border-bottom: 1px solid #eee;">
-              <td style="padding: 12px; font-weight: bold;">number</td>
-              <td style="padding: 12px;"><code>string</code></td>
-              <td style="padding: 12px; color: #dc3545;">Yes</code></td>
-              <td style="padding: 12px;">Phone number with country code (e.g., "60122273341" or "+60122273341")</td>
+              <td style="padding: 10px; font-weight: bold;">number</td>
+              <td style="padding: 10px;"><code>string</code></td>
+              <td style="padding: 10px; color: #dc3545; font-weight: 600;">Yes</td>
+              <td style="padding: 10px;">Phone number with country code (e.g. <code>60122273341</code>) or Group JID (e.g. <code>120363424584075789@g.us</code>)</td>
             </tr>
             <tr>
-              <td style="padding: 12px; font-weight: bold;">message</td>
-              <td style="padding: 12px;"><code>string</code></td>
-              <td style="padding: 12px; color: #dc3545;">Yes</code></td>
-              <td style="padding: 12px;">The message text to send</td>
+              <td style="padding: 10px; font-weight: bold;">message</td>
+              <td style="padding: 10px;"><code>string</code></td>
+              <td style="padding: 10px; color: #dc3545; font-weight: 600;">Yes</td>
+              <td style="padding: 10px;">Message content (supports WhatsApp formatting: <code>*bold*</code>, <code>_italic_</code>, <code>~strike~</code>, <code>```code```</code>)</td>
             </tr>
           </tbody>
         </table>
+
+        <div style="position: relative; margin-bottom: 15px;">
+          <button class="copy-btn" onclick="copyToClipboard('jsonExample')">Copy JSON</button>
+          <pre id="jsonExample" style="background: #272822; color: #f8f8f2; padding: 15px; border-radius: 8px; overflow-x: auto; font-size: 0.9rem;"><code>{
+  "number": "60122273341",
+  "message": "Hello from external API! Your appointment is confirmed."
+}</code></pre>
+        </div>
+
+        <h5 style="color: #444; margin-bottom: 8px;">Success Response (200 OK)</h5>
+        <pre style="background: #d4edda; border: 1px solid #c3e6cb; border-radius: 8px; padding: 12px; overflow-x: auto; color: #155724; font-size: 0.85rem; margin-bottom: 15px;"><code>{
+  "success": true,
+  "message": "Message sent successfully",
+  "messageId": "BAE1234567890ABCDEF",
+  "recipient": "60122273341@s.whatsapp.net",
+  "timestamp": "2026-09-04T09:45:00.000Z"
+}</code></pre>
+
+        <h5 style="color: #444; margin-bottom: 8px;">cURL Example</h5>
+        <pre style="background: #f8f9fa; border: 1px solid #dee2e6; border-radius: 8px; padding: 12px; overflow-x: auto; font-size: 0.85rem;"><code>curl -X POST "<span class="dynamic-url">https://your-app-url.com</span>/api/external/send-message" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "number": "60122273341",
+    "message": "Hello from API!"
+  }'</code></pre>
       </div>
 
+      <!-- Endpoint 2: Send Message with Images -->
+      <div class="api-section" style="margin-bottom: 35px;">
+        <h4 style="color: #333; margin-bottom: 12px; display: flex; align-items: center; gap: 8px;">
+          <span class="method-badge method-post">POST</span> 2. Send Message with Image Attachments
+        </h4>
+        <div class="doc-card" style="border-left-color: #17a2b8;">
+          <strong>URL:</strong> <code style="background: #f1f3f4; padding: 2px 6px; border-radius: 4px; font-family: monospace;"><span class="dynamic-url">https://your-app-url.com</span>/api/send-message</code><br>
+          <div style="margin-top: 6px;">
+            <strong>Method:</strong> <span class="method-badge method-post">POST</span> &nbsp;
+            <strong>Content-Type:</strong> <code style="background: #f3e5f5; color: #6a1b9a; padding: 2px 6px; border-radius: 4px;">multipart/form-data</code>
+          </div>
+          <p style="color: #666; font-size: 0.9rem; margin-top: 8px;">Allows sending a text message along with one or multiple image file attachments.</p>
+        </div>
+
+        <h5 style="color: #444; margin-bottom: 8px;">Form Fields (multipart/form-data)</h5>
+        <table style="width: 100%; border-collapse: collapse; background: white; border-radius: 8px; overflow: hidden; box-shadow: 0 1px 3px rgba(0,0,0,0.08); margin-bottom: 15px; font-size: 0.9rem;">
+          <thead style="background: #17a2b8; color: white;">
+            <tr>
+              <th style="padding: 10px; text-align: left;">Field</th>
+              <th style="padding: 10px; text-align: left;">Type</th>
+              <th style="padding: 10px; text-align: left;">Required</th>
+              <th style="padding: 10px; text-align: left;">Description</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr style="border-bottom: 1px solid #eee;">
+              <td style="padding: 10px; font-weight: bold;">number</td>
+              <td style="padding: 10px;"><code>text</code></td>
+              <td style="padding: 10px; color: #dc3545; font-weight: 600;">Yes</td>
+              <td style="padding: 10px;">Destination phone number or Group JID</td>
+            </tr>
+            <tr style="border-bottom: 1px solid #eee;">
+              <td style="padding: 10px; font-weight: bold;">message</td>
+              <td style="padding: 10px;"><code>text</code></td>
+              <td style="padding: 10px; color: #666;">Optional</td>
+              <td style="padding: 10px;">Accompanying text message</td>
+            </tr>
+            <tr>
+              <td style="padding: 10px; font-weight: bold;">images</td>
+              <td style="padding: 10px;"><code>file(s)</code></td>
+              <td style="padding: 10px; color: #666;">Optional</td>
+              <td style="padding: 10px;">One or multiple image files (JPEG, PNG, WEBP)</td>
+            </tr>
+          </tbody>
+        </table>
+
+        <h5 style="color: #444; margin-bottom: 8px;">cURL Example (File Upload)</h5>
+        <pre style="background: #f8f9fa; border: 1px solid #dee2e6; border-radius: 8px; padding: 12px; overflow-x: auto; font-size: 0.85rem;"><code>curl -X POST "<span class="dynamic-url">https://your-app-url.com</span>/api/send-message" \
+  -F "number=60122273341" \
+  -F "message=Receipt for your payment:" \
+  -F "images=@/path/to/invoice.png"</code></pre>
+      </div>
+
+      <!-- Endpoint 3: Send OTP -->
+      <div class="api-section" style="margin-bottom: 35px;">
+        <h4 style="color: #333; margin-bottom: 12px; display: flex; align-items: center; gap: 8px;">
+          <span class="method-badge method-post">POST</span> 3. Send Verification OTP Webhook
+        </h4>
+        <div class="doc-card" style="border-left-color: #ffc107;">
+          <strong>URL:</strong> <code style="background: #f1f3f4; padding: 2px 6px; border-radius: 4px; font-family: monospace;"><span class="dynamic-url">https://your-app-url.com</span>/otp</code><br>
+          <div style="margin-top: 6px;">
+            <strong>Method:</strong> <span class="method-badge method-post">POST</span> &nbsp;
+            <strong>Content-Type:</strong> <code style="background: #f3e5f5; color: #6a1b9a; padding: 2px 6px; border-radius: 4px;">application/json</code>
+          </div>
+          <p style="color: #666; font-size: 0.9rem; margin-top: 8px;">Sends a secure OTP verification message: <code>*&lt;otp&gt;* is your verification code. For your security, do not share this code.</code></p>
+        </div>
+
+        <h5 style="color: #444; margin-bottom: 8px;">JSON Payload Schema</h5>
+        <pre style="background: #272822; color: #f8f8f2; padding: 12px; border-radius: 8px; overflow-x: auto; font-size: 0.85rem; margin-bottom: 15px;"><code>{
+  "to": "60122273341",
+  "sessionId": "auth-session-001",
+  "extendedMessage": {
+    "whatsappCloudApiTemplateMessageObject": {
+      "components": [
+        {
+          "parameters": [
+            { "text": "481920" }
+          ]
+        }
+      ]
+    }
+  }
+}</code></pre>
+      </div>
+
+      <!-- Endpoint 4: Booking & Reservation -->
+      <div class="api-section" style="margin-bottom: 35px;">
+        <h4 style="color: #333; margin-bottom: 12px; display: flex; align-items: center; gap: 8px;">
+          <span class="method-badge method-post">POST</span> 4. Send Booking / Reservation Confirmation
+        </h4>
+        <div class="doc-card" style="border-left-color: #6f42c1;">
+          <strong>URL:</strong> <code style="background: #f1f3f4; padding: 2px 6px; border-radius: 4px; font-family: monospace;"><span class="dynamic-url">https://your-app-url.com</span>/initiate</code><br>
+          <div style="margin-top: 6px;">
+            <strong>Method:</strong> <span class="method-badge method-post">POST</span> &nbsp;
+            <strong>Content-Type:</strong> <code style="background: #f3e5f5; color: #6a1b9a; padding: 2px 6px; border-radius: 4px;">application/json</code>
+          </div>
+          <p style="color: #666; font-size: 0.9rem; margin-top: 8px;">Sends structured reservation confirmations. Supports <code>messageType</code>: <code>text</code>, <code>image</code>, or <code>document</code> (PDF).</p>
+        </div>
+
+        <h5 style="color: #444; margin-bottom: 8px;">Payload Example</h5>
+        <pre style="background: #272822; color: #f8f8f2; padding: 12px; border-radius: 8px; overflow-x: auto; font-size: 0.85rem; margin-bottom: 15px;"><code>{
+  "phone_number": "60122273341",
+  "messageType": "text",
+  "BP_fullname": "Alex Tan",
+  "BP_ID": "MEM-8821",
+  "booking_id": "BK-9021",
+  "merchant_name": "Seafood Paradise",
+  "reservation_date": "2026-09-10",
+  "reservation_time": "19:30",
+  "number_of_guests": 4,
+  "remarks": "Window table requested"
+}</code></pre>
+      </div>
+
+      <!-- Endpoint 5: Status & Health -->
+      <div class="api-section" style="margin-bottom: 35px;">
+        <h4 style="color: #333; margin-bottom: 12px; display: flex; align-items: center; gap: 8px;">
+          <span class="method-badge method-get">GET</span> 5. Status & Health Checks
+        </h4>
+        <div class="doc-card" style="border-left-color: #28a745;">
+          <strong>Health Endpoint:</strong> <code style="background: #f1f3f4; padding: 2px 6px; border-radius: 4px;"><span class="dynamic-url">https://your-app-url.com</span>/api/health</code><br>
+          <strong>Status Endpoint:</strong> <code style="background: #f1f3f4; padding: 2px 6px; border-radius: 4px;"><span class="dynamic-url">https://your-app-url.com</span>/api/status</code><br>
+          <strong>Ping:</strong> <code style="background: #f1f3f4; padding: 2px 6px; border-radius: 4px;"><span class="dynamic-url">https://your-app-url.com</span>/ping</code>
+          <p style="color: #666; font-size: 0.9rem; margin-top: 8px;">Useful for monitoring service availability, uptime checks, and checking if WhatsApp socket is ready.</p>
+        </div>
+
+        <h5 style="color: #444; margin-bottom: 8px;">Status Response (200 OK)</h5>
+        <pre style="background: #f8f9fa; border: 1px solid #dee2e6; border-radius: 8px; padding: 12px; overflow-x: auto; font-size: 0.85rem;"><code>{
+  "status": "ready",
+  "qrCodeAvailable": false,
+  "connectedNumber": "60123456789",
+  "sessionId": "baileys_session",
+  "timestamp": "2026-09-04T09:45:00.000Z"
+}</code></pre>
+      </div>
+
+      <!-- Endpoint 6: Contacts & Communities -->
+      <div class="api-section" style="margin-bottom: 35px;">
+        <h4 style="color: #333; margin-bottom: 12px; display: flex; align-items: center; gap: 8px;">
+          <span class="method-badge method-get">GET</span> 6. Contacts & Groups Endpoints
+        </h4>
+        <div class="doc-card" style="border-left-color: #007bff;">
+          <strong>Contacts:</strong> <code style="background: #f1f3f4; padding: 2px 6px; border-radius: 4px;"><span class="dynamic-url">https://your-app-url.com</span>/api/contacts</code><br>
+          <strong>Groups:</strong> <code style="background: #f1f3f4; padding: 2px 6px; border-radius: 4px;"><span class="dynamic-url">https://your-app-url.com</span>/api/groups</code><br>
+          <strong>Export CSV:</strong> <code style="background: #f1f3f4; padding: 2px 6px; border-radius: 4px;"><span class="dynamic-url">https://your-app-url.com</span>/api/export-contacts-csv</code>
+        </div>
+      </div>
+
+      <!-- Phone Number Formatting -->
       <div class="api-section" style="margin-bottom: 30px;">
         <h4 style="color: #333; margin-bottom: 15px;">Phone Number & Group JID Formatting</h4>
         <div style="background: #fff3cd; border: 1px solid #ffeaa7; border-radius: 8px; padding: 15px; margin-bottom: 15px;">
           <ul style="margin: 0; padding-left: 20px;">
-            <li><strong>Phone Numbers:</strong> <code>60122273341</code> or <code>+60122273341</code>. The API automatically adds the <code>@s.whatsapp.net</code> suffix.</li>
+            <li><strong>Phone Numbers:</strong> <code>60122273341</code> or <code>+60122273341</code>. The API automatically strips non-digits and appends the <code>@s.whatsapp.net</code> suffix.</li>
             <li><strong>Groups & Communities:</strong> Use the Group JID directly (e.g., <code>120363424584075789@g.us</code>).</li>
             <li><strong>Newsletters/Channels:</strong> Use the Newsletter ID (e.g., <code>1234567890@newsletter</code>).</li>
           </ul>
         </div>
       </div>
 
+      <!-- Code Examples in Multi Languages -->
       <div class="api-section" style="margin-bottom: 30px;">
-        <h4 style="color: #333; margin-bottom: 15px;">Response Formats</h4>
+        <h4 style="color: #333; margin-bottom: 15px;">Developer Code Examples</h4>
 
-        <h5 style="color: #28a745; margin-top: 20px;">Success Response (200)</h5>
-        <pre style="background: #d4edda; border: 1px solid #c3e6cb; border-radius: 8px; padding: 15px; overflow-x: auto; color: #155724;"><code>{
-  "success": true,
-  "message": "Message sent successfully",
-  "messageId": "BAE1234567890ABCDEF",
-  "recipient": "60122273341",
-  "timestamp": "2024-01-15T10:30:00.000Z"
-}</code></pre>
-
-        <h5 style="color: #dc3545; margin-top: 20px;">Error Response (400/500)</h5>
-        <pre style="background: #f8d7da; border: 1px solid #f5c6cb; border-radius: 8px; padding: 15px; overflow-x: auto; color: #721c24;"><code>{
-  "error": "WhatsApp client is not ready",
-  "details": "Connection not established"
-}</code></pre>
-      </div>
-
-      <div class="api-section" style="margin-bottom: 30px;">
-        <h4 style="color: #333; margin-bottom: 15px;">Code Examples</h4>
-
-        <h5 style="margin-top: 20px;">cURL</h5>
-        <pre style="background: #f8f9fa; border: 1px solid #dee2e6; border-radius: 8px; padding: 15px; overflow-x: auto;"><code>curl -X POST "<span class="dynamic-url">https://your-app-url.com</span>/api/external/send-message" \
-  -H "Content-Type: application/json" \
-  -d '{
-    "number": "60122273341",
-    "message": "Hello from API!"
-  }'</code></pre>
-
-        <h5 style="margin-top: 20px;">JavaScript (Node.js)</h5>
-        <pre style="background: #f8f9fa; border: 1px solid #dee2e6; border-radius: 8px; padding: 15px; overflow-x: auto;"><code>const response = await fetch('<span class="dynamic-url">https://your-app-url.com</span>/api/external/send-message', {
+        <h5 style="margin-top: 15px;">JavaScript (Node.js Fetch)</h5>
+        <pre style="background: #f8f9fa; border: 1px solid #dee2e6; border-radius: 8px; padding: 12px; overflow-x: auto; font-size: 0.85rem;"><code>const response = await fetch('<span class="dynamic-url">https://your-app-url.com</span>/api/external/send-message', {
   method: 'POST',
-  headers: {
-    'Content-Type': 'application/json'
-  },
+  headers: { 'Content-Type': 'application/json' },
   body: JSON.stringify({
     number: '60122273341',
     message: 'Hello from Node.js!'
   })
 });
-
 const result = await response.json();
 console.log(result);</code></pre>
 
-        <h5 style="margin-top: 20px;">Python</h5>
-        <pre style="background: #f8f9fa; border: 1px solid #dee2e6; border-radius: 8px; padding: 15px; overflow-x: auto;"><code>import requests
-import json
+        <h5 style="margin-top: 15px;">Python (Requests)</h5>
+        <pre style="background: #f8f9fa; border: 1px solid #dee2e6; border-radius: 8px; padding: 12px; overflow-x: auto; font-size: 0.85rem;"><code>import requests
 
 url = '<span class="dynamic-url">https://your-app-url.com</span>/api/external/send-message'
 payload = {
     'number': '60122273341',
     'message': 'Hello from Python!'
 }
-
 response = requests.post(url, json=payload)
-result = response.json()
-print(result)</code></pre>
+print(response.json())</code></pre>
 
-
-        <h5 style="margin-top: 20px;">JavaScript (Browser)</h5>
-        <pre style="background: #f8f9fa; border: 1px solid #dee2e6; border-radius: 8px; padding: 15px; overflow-x: auto;"><code>fetch('<span class="dynamic-url">https://your-app-url.com</span>/api/external/send-message', {
-  method: 'POST',
-  headers: {
-    'Content-Type': 'application/json'
-  },
-  body: JSON.stringify({
-    number: '60122273341',
-    message: 'Hello from browser!'
-  })
-})
-.then(response => response.json())
-.then(data => console.log(data))
-.catch(error => console.error('Error:', error));</code></pre>
+        <h5 style="margin-top: 15px;">PHP (cURL)</h5>
+        <pre style="background: #f8f9fa; border: 1px solid #dee2e6; border-radius: 8px; padding: 12px; overflow-x: auto; font-size: 0.85rem;"><code>$ch = curl_init('<span class="dynamic-url">https://your-app-url.com</span>/api/external/send-message');
+$payload = json_encode(['number' => '60122273341', 'message' => 'Hello from PHP!']);
+curl_setopt($ch, CURLOPT_POSTFIELDS, $payload);
+curl_setopt($ch, CURLOPT_HTTPHEADER, ['Content-Type: application/json']);
+curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
+$result = curl_exec($ch);
+curl_close($ch);
+echo $result;</code></pre>
       </div>
 
+      <!-- Error Codes -->
       <div class="api-section" style="margin-bottom: 30px;">
-        <h4 style="color: #333; margin-bottom: 15px;">Testing the API</h4>
-        <div style="background: #e7f3ff; border: 1px solid #b3d9ff; border-radius: 8px; padding: 15px;">
-          <p><strong>1. Check Status:</strong> Visit <code><span class="dynamic-url">https://your-app-url.com</span>/api/health</code></p>
-          <p><strong>2. Test with cURL:</strong></p>
-          <pre style="background: white; padding: 10px; border-radius: 4px; margin: 10px 0; font-size: 0.9em;"><code>curl -X POST "<span class="dynamic-url">https://your-app-url.com</span>/api/external/send-message" \
-  -H "Content-Type: application/json" \
-  -d '{"number": "YOUR_PHONE_NUMBER", "message": "Test message"}'</code></pre>
-          <p><strong>3. Verify:</strong> Check your WhatsApp to confirm message delivery</p>
-        </div>
-      </div>
-
-      <div class="api-section" style="margin-bottom: 30px;">
-        <h4 style="color: #333; margin-bottom: 15px;">Error Codes</h4>
+        <h4 style="color: #333; margin-bottom: 15px;">Error Codes & Troubleshooting</h4>
         <table style="width: 100%; border-collapse: collapse; background: white; border-radius: 8px; overflow: hidden; box-shadow: 0 2px 4px rgba(0,0,0,0.1);">
           <thead style="background: #dc3545; color: white;">
             <tr>
               <th style="padding: 12px; text-align: left;">Status Code</th>
-              <th style="padding: 12px; text-align: left;">Description</th>
+              <th style="padding: 12px; text-align: left;">Cause</th>
+              <th style="padding: 12px; text-align: left;">Solution</th>
             </tr>
           </thead>
           <tbody>
             <tr style="border-bottom: 1px solid #eee;">
-              <td style="padding: 12px;">400</td>
-              <td style="padding: 12px;">Bad Request - Missing required parameters or invalid format</td>
+              <td style="padding: 12px; font-weight: bold;">400 Bad Request</td>
+              <td style="padding: 12px;">Missing required fields (number or message)</td>
+              <td style="padding: 12px;">Check request body format and ensure required fields are present</td>
             </tr>
             <tr style="border-bottom: 1px solid #eee;">
-              <td style="padding: 12px;">400</td>
-              <td style="padding: 12px;">WhatsApp client not ready</td>
+              <td style="padding: 12px; font-weight: bold;">400 Bad Request</td>
+              <td style="padding: 12px;">WhatsApp client not ready / disconnected</td>
+              <td style="padding: 12px;">Check <code>/api/status</code> or scan the QR code on the dashboard</td>
             </tr>
             <tr>
-              <td style="padding: 12px;">500</td>
-              <td style="padding: 12px;">Internal server error - Message sending failed</td>
+              <td style="padding: 12px; font-weight: bold;">500 Internal Error</td>
+              <td style="padding: 12px;">Message delivery failed or connection dropped</td>
+              <td style="padding: 12px;">Retry with exponential backoff or use <code>/api/delete-session</code> to reconnect</td>
             </tr>
           </tbody>
         </table>
       </div>
 
+      <!-- Rate Limiting & Anti-Ban -->
       <div class="api-section">
-        <h4 style="color: #333; margin-bottom: 15px;">Rate Limiting & Best Practices</h4>
+        <h4 style="color: #333; margin-bottom: 15px;">Rate Limiting & Anti-Ban Best Practices</h4>
         <div style="background: #fff3cd; border: 1px solid #ffeaa7; border-radius: 8px; padding: 15px;">
           <ul style="margin: 0; padding-left: 20px;">
-            <li><strong>Rate Limiting:</strong> Implement reasonable delays between requests (1-2 seconds minimum)</li>
-            <li><strong>Error Handling:</strong> Always check response status and handle errors gracefully</li>
-            <li><strong>Phone Numbers:</strong> Ensure phone numbers include country codes for reliable delivery</li>
-            <li><strong>Message Length:</strong> WhatsApp has character limits per message</li>
-            <li><strong>Monitoring:</strong> Use the health endpoint to check service availability</li>
+            <li><strong>Message Delays:</strong> Wait at least 1.5 to 3 seconds between successive messages to avoid WhatsApp spam filters.</li>
+            <li><strong>Warm-Up New Numbers:</strong> For new accounts, gradually increase message volume over 1-2 weeks.</li>
+            <li><strong>Error Handling:</strong> Always verify HTTP response status codes and implement retry loops.</li>
+            <li><strong>Keep Container Warm:</strong> Render/Cloud Run instances sleep when idle. Configure an uptime ping to <code>/api/health</code> every 5-10 minutes.</li>
           </ul>
         </div>
       </div>
@@ -811,13 +1029,445 @@ print(result)</code></pre>
       });
     }
 
-    // Copy to clipboard helper
+    // Clipboard copy helper with fallback
+    function writeTextToClipboard(text) {
+      if (navigator.clipboard && window.isSecureContext) {
+        return navigator.clipboard.writeText(text);
+      } else {
+        const textArea = document.createElement("textarea");
+        textArea.value = text;
+        textArea.style.position = "fixed";
+        textArea.style.left = "-999999px";
+        textArea.style.top = "-999999px";
+        document.body.appendChild(textArea);
+        textArea.focus();
+        textArea.select();
+        return new Promise((resolve, reject) => {
+          document.execCommand('copy') ? resolve() : reject(new Error('execCommand failed'));
+          textArea.remove();
+        });
+      }
+    }
+
+    // Copy single element text helper
     function copyToClipboard(elementId) {
       const text = document.getElementById(elementId).innerText;
-      navigator.clipboard.writeText(text).then(() => {
+      writeTextToClipboard(text).then(() => {
         showAlert('Copied to clipboard!');
       }).catch(err => {
         console.error('Failed to copy: ', err);
+        showAlert('Failed to copy to clipboard', 'error');
+      });
+    }
+
+    // Copy all external API documentation in clean markdown
+    function copyAllDocs() {
+      const baseUrl = window.location.origin;
+      const docsText = `# WhatsApp Web.js Bot - Complete API Documentation
+
+> **Base URL**: \`${baseUrl}\`  
+> **Backend Architecture**: Baileys Multi-Device Socket with Redis Auth State Persistence  
+> **Default Auth Key Prefix**: \`baileys_session\`
+
+---
+
+## 📑 Table of Contents
+1. [Recipient & Phone Number Formatting](#phone-number--recipient-formatting)
+2. [Send Text Message (\`POST /api/external/send-message\`)](#1-send-text-message-post-apiexternalsend-message)
+3. [Send Message with Images (\`POST /api/send-message\`)](#2-send-message-with-images-post-apisend-message)
+4. [Send Verification OTP Webhook (\`POST /otp\`)](#3-send-verification-otp-webhook-post-otp)
+5. [Send Booking / Reservation Confirmation (\`POST /initiate\`)](#4-send-booking--reservation-confirmation-post-initiate)
+6. [Status & Health Checks (\`GET /api/status\`, \`/api/health\`, \`/ping\`)](#5-status--health-checks)
+7. [Get Synced Contacts (\`GET /api/contacts\`)](#6-get-synced-contacts-get-apicontacts)
+8. [Get Groups & Communities (\`GET /api/groups\`)](#7-get-groups--communities-get-apigroups)
+9. [Export Chatted Contacts CSV (\`GET /api/export-contacts-csv\`)](#8-export-chatted-contacts-csv-get-apiexport-contacts-csv)
+10. [Delete Session & Reconnect (\`POST /api/delete-session\`)](#9-delete-session--reconnect-post-apidelete-session)
+11. [Error Codes & Troubleshooting](#10-error-codes--troubleshooting)
+12. [Rate Limiting & Anti-Ban Best Practices](#11-rate-limiting--anti-ban-best-practices)
+
+---
+
+## Phone Number & Recipient Formatting
+The API supports direct phone numbers, WhatsApp Groups, Communities, and Broadcast Channels/Newsletters:
+- **Individual Phone Numbers**: Include country code without symbols or spaces (e.g. \`60122273341\` or \`+60122273341\`). Non-digit characters are automatically stripped, and \`@s.whatsapp.net\` is automatically appended.
+- **WhatsApp Groups**: Use the full Group JID directly (e.g. \`120363424584075789@g.us\`).
+- **Newsletters / Channels**: Use the Newsletter JID directly (e.g. \`1234567890@newsletter\`).
+
+---
+
+## 1. Send Text Message (\`POST /api/external/send-message\`)
+Primary endpoint for sending plain text messages to any WhatsApp recipient or group.
+
+### Request Details
+- **Method**: \`POST\`
+- **URL**: \`${baseUrl}/api/external/send-message\`
+- **Headers**: \`Content-Type: application/json\`
+
+### Parameters
+| Field | Type | Required | Description | Example |
+|---|---|---|---|---|
+| \`number\` | string | **Yes** | Destination phone number or Group JID | \`"60122273341"\` or \`"120363424584075789@g.us"\` |
+| \`message\` | string | **Yes** | Message text to send (supports WhatsApp markdown: \`*bold*\`, \`_italic_\`, \`~strike~\`, \`\`\`code\`\`\`) | \`"Hello from API!"\` |
+
+### Request Payload Example
+\`\`\`json
+{
+  "number": "60122273341",
+  "message": "Hello from API! Your order has been dispatched."
+}
+\`\`\`
+
+### Success Response (\`200 OK\`)
+\`\`\`json
+{
+  "success": true,
+  "message": "Message sent successfully",
+  "messageId": "BAE1234567890ABCDEF",
+  "recipient": "60122273341@s.whatsapp.net",
+  "timestamp": "2026-09-04T09:45:00.000Z"
+}
+\`\`\`
+
+### Error Responses
+- **400 Bad Request**:
+  \`\`\`json
+  { "error": "Number is required" }
+  \`\`\`
+  \`\`\`json
+  { "error": "Message is required" }
+  \`\`\`
+  \`\`\`json
+  { "error": "WhatsApp client is not ready" }
+  \`\`\`
+- **500 Internal Server Error**:
+  \`\`\`json
+  { "error": "Failed to send message", "details": "Connection dropped" }
+  \`\`\`
+
+### Code Examples
+
+#### cURL
+\`\`\`bash
+curl -X POST "${baseUrl}/api/external/send-message" \\
+  -H "Content-Type: application/json" \\
+  -d '{
+    "number": "60122273341",
+    "message": "Hello from API!"
+  }'
+\`\`\`
+
+#### Node.js (Fetch)
+\`\`\`javascript
+const response = await fetch('${baseUrl}/api/external/send-message', {
+  method: 'POST',
+  headers: { 'Content-Type': 'application/json' },
+  body: JSON.stringify({
+    number: '60122273341',
+    message: 'Hello from Node.js!'
+  })
+});
+const result = await response.json();
+console.log(result);
+\`\`\`
+
+#### Python (Requests)
+\`\`\`python
+import requests
+
+url = '${baseUrl}/api/external/send-message'
+payload = {
+    'number': '60122273341',
+    'message': 'Hello from Python!'
+}
+response = requests.post(url, json=payload)
+print(response.json())
+\`\`\`
+
+#### PHP (cURL)
+\`\`\`php
+<?php
+$ch = curl_init('${baseUrl}/api/external/send-message');
+$payload = json_encode([
+    'number' => '60122273341',
+    'message' => 'Hello from PHP!'
+]);
+curl_setopt($ch, CURLOPT_POSTFIELDS, $payload);
+curl_setopt($ch, CURLOPT_HTTPHEADER, ['Content-Type: application/json']);
+curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
+$result = curl_exec($ch);
+curl_close($ch);
+echo $result;
+?>
+\`\`\`
+
+---
+
+## 2. Send Message with Images (\`POST /api/send-message\`)
+Sends a text message along with one or multiple image file attachments using multipart form encoding.
+
+### Request Details
+- **Method**: \`POST\`
+- **URL**: \`${baseUrl}/api/send-message\`
+- **Headers**: \`Content-Type: multipart/form-data\`
+
+### Form Fields
+| Field | Type | Required | Description |
+|---|---|---|---|
+| \`number\` | string | **Yes** | Destination phone number or Group JID |
+| \`message\` | string | Optional* | Text message body (required if no images uploaded) |
+| \`images\` | file(s) | Optional* | One or more image files (JPEG, PNG, WEBP) |
+
+### Success Response (\`200 OK\`)
+\`\`\`json
+{
+  "success": true,
+  "message": "Successfully sent message and 1 image(s)"
+}
+\`\`\`
+
+### cURL Example
+\`\`\`bash
+curl -X POST "${baseUrl}/api/send-message" \\
+  -F "number=60122273341" \\
+  -F "message=Here is your invoice receipt:" \\
+  -F "images=@/path/to/invoice.png"
+\`\`\`
+
+---
+
+## 3. Send Verification OTP Webhook (\`POST /otp\`)
+Specialized webhook endpoint designed for OTP code delivery. Automatically formats the security message:  
+\`*{otp}* is your verification code. For your security, do not share this code.\`
+
+### Request Details
+- **Method**: \`POST\`
+- **URL**: \`${baseUrl}/otp\`
+- **Headers**: \`Content-Type: application/json\`
+
+### Payload Format
+\`\`\`json
+{
+  "to": "60122273341",
+  "sessionId": "auth-session-001",
+  "extendedMessage": {
+    "whatsappCloudApiTemplateMessageObject": {
+      "components": [
+        {
+          "parameters": [
+            { "text": "481920" }
+          ]
+        }
+      ]
+    }
+  }
+}
+\`\`\`
+
+### Success Response (\`200 OK\`)
+\`\`\`json
+{
+  "success": true,
+  "messageId": "BAE1234567890ABCDEF",
+  "sessionId": "auth-session-001",
+  "otp": "481920",
+  "phoneNumber": "60122273341",
+  "timestamp": "2026-09-04T09:45:00.000Z"
+}
+\`\`\`
+
+---
+
+## 4. Send Booking / Reservation Confirmation (\`POST /initiate\`)
+Sends formatted reservation details and confirmation prompts. Supports \`text\`, \`image\`, and \`document\` (PDF) delivery formats.
+
+### Request Details
+- **Method**: \`POST\`
+- **URL**: \`${baseUrl}/initiate\`
+- **Headers**: \`Content-Type: application/json\`
+
+### Parameters
+| Field | Type | Required | Description |
+|---|---|---|---|
+| \`phone_number\` | string | **Yes** | Destination recipient phone number |
+| \`messageType\` | string | No | Format: \`"text"\`, \`"image"\`, or \`"document"\` (Default: \`"text"\`) |
+| \`message\` | string | Optional | Public URL of image or PDF document when \`messageType\` is \`"image"\` or \`"document"\` |
+| \`BP_fullname\` | string | No | Guest / customer full name |
+| \`BP_ID\` | string | No | Customer or member ID |
+| \`booking_id\` | string | No | Unique booking confirmation reference |
+| \`merchant_name\` | string | No | Venue or merchant name |
+| \`commission_rate\`| string | No | Commission or discount rate |
+| \`reservation_date\`| string | No | Reservation date (e.g. \`"2026-09-10"\`) |
+| \`reservation_time\`| string | No | Reservation time (e.g. \`"19:30"\`) |
+| \`number_of_guests\`| string/number | No | Party size |
+| \`remarks\` | string | No | Special requests or table notes |
+
+### Payload Example
+\`\`\`json
+{
+  "phone_number": "60122273341",
+  "messageType": "text",
+  "BP_fullname": "Alex Tan",
+  "BP_ID": "MEM-8821",
+  "booking_id": "BK-9021",
+  "merchant_name": "Seafood Paradise",
+  "reservation_date": "2026-09-10",
+  "reservation_time": "19:30",
+  "number_of_guests": 4,
+  "remarks": "Window table requested"
+}
+\`\`\`
+
+### Success Response (\`200 OK\`)
+\`\`\`json
+{
+  "success": true,
+  "messageId": "BAE1234567890ABCDEF",
+  "sessionId": "test-session",
+  "messageType": "text",
+  "bookingId": "BK-9021",
+  "timestamp": "2026-09-04T09:45:00.000Z"
+}
+\`\`\`
+
+---
+
+## 5. Status & Health Checks
+Use these endpoints for container health checks, uptime monitoring, and connection state checks.
+
+### Health Check (\`GET /api/health\` & \`GET /ping\`)
+- **URL**: \`${baseUrl}/api/health\`
+- **Response**:
+  \`\`\`json
+  {
+    "status": "healthy",
+    "timestamp": "2026-09-04T09:45:00.000Z",
+    "whatsappStatus": "ready"
+  }
+  \`\`\`
+
+### Real-Time Socket Status (\`GET /api/status\`)
+- **URL**: \`${baseUrl}/api/status\`
+- **Response**:
+  \`\`\`json
+  {
+    "status": "ready",
+    "qrCodeAvailable": false,
+    "connectedNumber": "60123456789",
+    "sessionId": "baileys_session",
+    "timestamp": "2026-09-04T09:45:00.000Z"
+  }
+  \`\`\`
+- **Status Enum**:
+  - \`ready\`: Connected and ready to send/receive messages
+  - \`qr_ready\`: QR code is waiting to be scanned
+  - \`authenticated\`: Credentials validated, synchronizing
+  - \`disconnected\`: Socket disconnected
+  - \`auth_failed\`: Session key expired or revoked
+
+---
+
+## 6. Get Synced Contacts (\`GET /api/contacts\`)
+Returns synced contacts from the WhatsApp address book (excluding group JIDs).
+
+- **Method**: \`GET\`
+- **URL**: \`${baseUrl}/api/contacts\`
+- **Response**:
+  \`\`\`json
+  {
+    "contacts": [
+      {
+        "id": "60122273341@s.whatsapp.net",
+        "name": "Alex Tan",
+        "number": "60122273341"
+      }
+    ]
+  }
+  \`\`\`
+
+---
+
+## 7. Get Groups & Communities (\`GET /api/groups\`)
+Returns all participating WhatsApp groups, community announcements, and parent communities.
+
+- **Method**: \`GET\`
+- **URL**: \`${baseUrl}/api/groups\`
+- **Response**:
+  \`\`\`json
+  {
+    "success": true,
+    "groups": [
+      {
+        "id": "120363424584075789@g.us",
+        "subject": "Store Managers Group",
+        "isCommunity": false,
+        "isCommunityAnnouncement": false
+      }
+    ]
+  }
+  \`\`\`
+
+---
+
+## 8. Export Chatted Contacts CSV (\`GET /api/export-contacts-csv\`)
+Directly streams an Excel-optimized UTF-8 BOM CSV containing all phone numbers that have communicated with this WhatsApp bot.
+
+- **Method**: \`GET\`
+- **URL**: \`${baseUrl}/api/export-contacts-csv\`
+- **Headers**: \`Content-Type: text/csv; charset=utf-8\`, \`Content-Disposition: attachment; filename="whatsapp_chatted_contacts.csv"\`
+- **CSV Columns**: \`Phone Number\`, \`Name\`, \`Last Interaction Time\`, \`Message Count\`
+
+---
+
+## 9. Delete Session & Reconnect (\`POST /api/delete-session\`)
+Disconnects WhatsApp socket, purges cached keys from Redis, and requests a brand new QR code.
+
+- **Method**: \`POST\`
+- **URL**: \`${baseUrl}/api/delete-session\`
+- **Response**:
+  \`\`\`json
+  {
+    "success": true,
+    "message": "Session deleted. Reconnecting with fresh QR code...",
+    "deletedKeys": 42
+  }
+  \`\`\`
+
+---
+
+## 10. Error Codes & Troubleshooting
+| Status Code | Description | Cause | Recommended Action |
+|---|---|---|---|
+| \`400 Bad Request\` | Missing Parameters | \`number\` or \`message\` omitted in payload | Supply required parameters |
+| \`400 Bad Request\` | Client Not Ready | WhatsApp socket not connected or scanning QR | Check \`/api/status\` or scan QR code on web UI |
+| \`500 Internal Error\`| Message Failed | Network interruption or recipient unregistered | Verify phone number has WhatsApp and retry |
+| \`500 Internal Error\`| Media Download Error| Media URL unreachable for image/document | Ensure public media URL is accessible |
+
+---
+
+## 11. Rate Limiting & Anti-Ban Best Practices
+1. **Pacing**: Introduce a delay of 1.5 to 3 seconds between successive outbound messages.
+2. **Warm-Up**: For new phone numbers, start with low daily volumes (e.g. 50 messages/day) before ramping up.
+3. **Recipient Opt-In**: Never send unprompted spam messages. User reports on WhatsApp result in immediate number bans.
+4. **Retry Strategy**: Implement exponential backoff (e.g. 2s, 5s, 10s) when handling network disconnects.
+5. **Keep Container Warm**: For free-tier Cloud Run or Render hosting, ping \`/api/health\` every 5-10 minutes to prevent cold starts.
+`;
+
+      const copyBtnText = document.getElementById('copyDocsText');
+      const copyBtnIcon = document.getElementById('copyDocsIcon');
+
+      writeTextToClipboard(docsText).then(() => {
+        showAlert('All API documentation copied to clipboard!');
+        if (copyBtnText && copyBtnIcon) {
+          copyBtnText.textContent = 'Copied!';
+          copyBtnIcon.textContent = '✅';
+          setTimeout(() => {
+            copyBtnText.textContent = 'Copy All Documentation';
+            copyBtnIcon.textContent = '📋';
+          }, 2500);
+        }
+      }).catch(err => {
+        console.error('Failed to copy documentation: ', err);
+        showAlert('Failed to copy to clipboard', 'error');
       });
     }
 

@@ -54,7 +54,8 @@ const io = new SocketIoServer(server, {
 
 // Middleware
 app.use(cors());
-app.use(express.json());
+app.use(express.json({ limit: "25mb" }));
+app.use(express.urlencoded({ extended: true, limit: "25mb" }));
 app.use(express.static(path.join(__dirname, "public")));
 
 let sock = null;
@@ -140,6 +141,123 @@ const redisOptions = {
 };
 const sessionId = process.env.BAILEYS_AUTH_ID || "baileys_session";
 
+// Chatted personal contacts store (memory cache + Redis persistence)
+const chattedContactsCache = new Map();
+
+// Robust helper to extract ISO timestamp from Baileys timestamps (numbers, bigints, Long objects)
+function extractTimestamp(rawTs) {
+  if (!rawTs) return null;
+  let val = 0;
+  if (typeof rawTs === "number") {
+    val = rawTs;
+  } else if (typeof rawTs === "bigint") {
+    val = Number(rawTs);
+  } else if (typeof rawTs === "string" && !isNaN(Number(rawTs))) {
+    val = Number(rawTs);
+  } else if (typeof rawTs === "object" && rawTs !== null) {
+    if (typeof rawTs.toNumber === "function") {
+      try { val = rawTs.toNumber(); } catch (e) {}
+    }
+    if (!val && typeof rawTs.low === "number") {
+      val = rawTs.low;
+    }
+  }
+  if (val > 0) {
+    // If timestamp in seconds (< 1e11), convert to milliseconds
+    if (val < 1e11) val = val * 1000;
+    const d = new Date(val);
+    if (!isNaN(d.getTime()) && d.getFullYear() >= 2020) {
+      return d.toISOString();
+    }
+  }
+  return null;
+}
+
+async function recordChatContact({ number, name = "", timestamp = null, isRealMessage = false }) {
+  if (!number) return;
+
+  let raw = String(number).trim();
+  // Exclude group chats, communities, newsletters, WhatsApp LID internal IDs (@lid), and broadcast status updates
+  if (
+    raw.endsWith("@g.us") ||
+    raw.endsWith("@newsletter") ||
+    raw.endsWith("@lid") ||
+    raw.includes("status@broadcast")
+  ) {
+    return;
+  }
+  if (raw.endsWith("@s.whatsapp.net")) {
+    raw = raw.split("@")[0];
+  }
+  const cleanNumber = raw.replace(/[^\d]/g, "");
+  // Standard personal phone numbers are between 7 and 13 digits (LID internal IDs are 14-15 digits)
+  if (!cleanNumber || cleanNumber.length < 7 || cleanNumber.length > 13) return;
+
+  const redisKey = `${sessionId}:chatted_contacts`;
+
+  let existing = chattedContactsCache.get(cleanNumber);
+  const parsedTs = extractTimestamp(timestamp) || (typeof timestamp === "string" && timestamp.includes("T") ? timestamp : null);
+
+  if (!existing) {
+    existing = {
+      number: cleanNumber,
+      name: name || "",
+      lastActive: parsedTs || null,
+      messageCount: 1,
+    };
+  } else {
+    if (parsedTs) {
+      const newTime = new Date(parsedTs).getTime();
+      const existingTime = existing.lastActive ? new Date(existing.lastActive).getTime() : 0;
+      if (!existingTime || isNaN(existingTime) || (isRealMessage && newTime > existingTime) || newTime > existingTime) {
+        existing.lastActive = parsedTs;
+      }
+    }
+    if (name && (!existing.name || existing.name === "Unknown")) {
+      existing.name = name;
+    }
+    existing.messageCount = (existing.messageCount || 0) + 1;
+  }
+
+  chattedContactsCache.set(cleanNumber, existing);
+
+  if (authRedisClient) {
+    try {
+      await authRedisClient.hset(redisKey, cleanNumber, JSON.stringify(existing));
+    } catch (err) {
+      logger.warn({ err }, "Failed to save personal chat contact to Redis");
+    }
+  }
+}
+
+async function loadChattedContactsFromRedis() {
+  if (!authRedisClient) return;
+  try {
+    const redisKey = `${sessionId}:chatted_contacts`;
+    const data = await authRedisClient.hgetall(redisKey);
+    if (data) {
+      for (const [num, jsonStr] of Object.entries(data)) {
+        try {
+          // Filter out bad LIDs (>13 digits or invalid numbers) and purge them from Redis
+          if (!num || num.length > 13 || num.length < 7) {
+            await authRedisClient.hdel(redisKey, num);
+            continue;
+          }
+          const parsed = JSON.parse(jsonStr);
+          // Clean up old mass-imprinted server startup timestamps from earlier bug
+          if (parsed.lastActive && parsed.lastActive.startsWith("2026-08-05T06:52")) {
+            parsed.lastActive = null;
+          }
+          chattedContactsCache.set(num, parsed);
+        } catch (e) {}
+      }
+      logger.info(`Loaded ${chattedContactsCache.size} personal chatted contacts from Redis`);
+    }
+  } catch (err) {
+    logger.warn({ err }, "Error loading chatted contacts from Redis");
+  }
+}
+
 async function connectToWhatsApp() {
   if (isConnecting || isDeletingSession) {
     logger.warn("Already attempting to connect or deleting session, ignoring request");
@@ -213,7 +331,46 @@ async function connectToWhatsApp() {
 
     currentSock.ev.on("messages.upsert", async (m) => {
       if (gen !== connectionGeneration) return;
+      try {
+        for (const msg of m.messages || []) {
+          if (!msg.message) continue;
+          const remoteJid = msg.key?.remoteJid;
+          if (!remoteJid || remoteJid.endsWith("@g.us") || remoteJid.endsWith("@newsletter") || remoteJid === "status@broadcast") {
+            continue;
+          }
+          const num = remoteJid.split("@")[0];
+          const pushName = msg.pushName || "";
+          const ts = extractTimestamp(msg.messageTimestamp) || new Date().toISOString();
+          await recordChatContact({ number: num, name: pushName, timestamp: ts, isRealMessage: true });
+        }
+      } catch (e) {
+        logger.warn({ e }, "Error tracking contact in messages.upsert");
+      }
+
       await handleIncomingMessages(currentSock, m);
+    });
+
+    currentSock.ev.on("messaging-history.sync", async (history) => {
+      if (gen !== connectionGeneration) return;
+      try {
+        for (const msg of history.messages || []) {
+          const jid = msg.key?.remoteJid;
+          if (jid && jid.endsWith("@s.whatsapp.net")) {
+            const num = jid.split("@")[0];
+            const ts = extractTimestamp(msg.messageTimestamp);
+            await recordChatContact({ number: num, name: msg.pushName || "", timestamp: ts, isRealMessage: true });
+          }
+        }
+        for (const chat of history.chats || []) {
+          if (chat.id && chat.id.endsWith("@s.whatsapp.net")) {
+            const num = chat.id.split("@")[0];
+            const ts = extractTimestamp(chat.conversationTimestamp);
+            await recordChatContact({ number: num, name: chat.name || chat.notify || "", timestamp: ts, isRealMessage: true });
+          }
+        }
+      } catch (e) {
+        logger.warn({ e }, "Error in messaging-history.sync contact tracking");
+      }
     });
 
     currentSock.ev.on("connection.update", async (update) => {
@@ -284,6 +441,7 @@ async function connectToWhatsApp() {
         clientStatus = "ready";
         qrCodeData = null;
         connectedNumber = currentSock.user?.id?.split(":")[0] || null;
+        await loadChattedContactsFromRedis();
         try {
           await currentSock.sendPresenceUpdate("unavailable");
         } catch (err) {
@@ -527,17 +685,35 @@ app.post("/api/send-message", upload.array("images"), async (req, res) => {
       await sock.sendMessage(formattedId, { text: message });
     }
 
-    // Send each image
+    // Send each uploaded file (PDF/document vs image)
     if (files && files.length > 0) {
       for (const file of files) {
-        await sock.sendMessage(formattedId, {
-          image: { url: file.path },
-          caption: "", // You can choose to add a caption here if needed
-        });
+        const isPdf =
+          file.mimetype === "application/pdf" ||
+          (file.originalname && file.originalname.toLowerCase().endsWith(".pdf"));
+        const isDoc =
+          isPdf ||
+          (file.mimetype && !file.mimetype.startsWith("image/"));
+
+        if (isDoc) {
+          await sock.sendMessage(formattedId, {
+            document: { url: file.path },
+            mimetype: file.mimetype || (isPdf ? "application/pdf" : "application/octet-stream"),
+            fileName: file.originalname || "document.pdf",
+            caption: req.body.caption || "",
+          });
+        } else {
+          await sock.sendMessage(formattedId, {
+            image: { url: file.path },
+            caption: req.body.caption || "",
+          });
+        }
         // Delete the file after sending
         fs.unlinkSync(file.path);
       }
     }
+
+    await recordChatContact({ number: formattedId });
 
     res.json({
       success: true,
@@ -551,17 +727,25 @@ app.post("/api/send-message", upload.array("images"), async (req, res) => {
   }
 });
 
-// External API endpoint for sending messages (can be called from outside)
+// External API endpoint for sending messages or documents (can be called from outside)
 app.post("/api/external/send-message", async (req, res) => {
   try {
-    const { number, message } = req.body;
+    const {
+      number,
+      message,
+      caption,
+      documentUrl,
+      documentBase64,
+      fileName,
+      mimetype,
+    } = req.body || {};
 
     if (!number) {
       return res.status(400).json({ error: "Number is required" });
     }
 
-    if (!message) {
-      return res.status(400).json({ error: "Message is required" });
+    if (!message && !documentUrl && !documentBase64) {
+      return res.status(400).json({ error: "Message, documentUrl, or documentBase64 is required" });
     }
 
     if (clientStatus !== "ready" || !sock) {
@@ -569,7 +753,7 @@ app.post("/api/external/send-message", async (req, res) => {
     }
 
     // Format phone number or group JID
-    let formattedId = number.trim();
+    let formattedId = String(number).trim();
 
     // If it's already a group/community ID, leave it as is
     if (formattedId.endsWith("@g.us") || formattedId.endsWith("@newsletter")) {
@@ -587,13 +771,30 @@ app.post("/api/external/send-message", async (req, res) => {
 
     logger.info(`Sending external message to: ${formattedId}`);
 
-    // Send the message
-    const result = await sock.sendMessage(formattedId, { text: message });
+    let result;
+    if (documentBase64 || documentUrl) {
+      const cleanBase64 = typeof documentBase64 === "string"
+        ? documentBase64.replace(/^data:[^;]+;base64,/, "")
+        : null;
+      const docPayload = cleanBase64
+        ? Buffer.from(cleanBase64, "base64")
+        : { url: String(documentUrl).trim() };
+
+      result = await sock.sendMessage(formattedId, {
+        document: docPayload,
+        mimetype: mimetype || "application/pdf",
+        fileName: fileName || "Menu.pdf",
+        caption: caption !== undefined ? caption : (message || ""),
+      });
+    } else {
+      result = await sock.sendMessage(formattedId, { text: message });
+    }
+    await recordChatContact({ number: formattedId });
 
     res.json({
       success: true,
-      message: "Message sent successfully",
-      messageId: result.key.id,
+      message: documentBase64 || documentUrl ? "Document sent successfully" : "Message sent successfully",
+      messageId: result?.key?.id,
       recipient: number,
       timestamp: new Date().toISOString(),
     });
@@ -602,6 +803,92 @@ app.post("/api/external/send-message", async (req, res) => {
     res
       .status(500)
       .json({ error: "Failed to send message", details: error.message });
+  }
+});
+
+// Dedicated external endpoint for sending PDF / document attachments
+app.post("/api/external/send-document", upload.single("document"), async (req, res) => {
+  try {
+    const {
+      number,
+      message,
+      caption,
+      documentUrl,
+      documentBase64,
+      fileName,
+      mimetype,
+    } = req.body || {};
+    const uploadedFile = req.file;
+
+    if (!number) {
+      if (uploadedFile?.path && fs.existsSync(uploadedFile.path)) fs.unlinkSync(uploadedFile.path);
+      return res.status(400).json({ error: "Number (or group JID) is required" });
+    }
+
+    if (!uploadedFile && !documentUrl && !documentBase64) {
+      return res.status(400).json({
+        error: "A document file, documentUrl, or documentBase64 is required",
+      });
+    }
+
+    if (clientStatus !== "ready" || !sock) {
+      if (uploadedFile?.path && fs.existsSync(uploadedFile.path)) fs.unlinkSync(uploadedFile.path);
+      return res.status(400).json({ error: "WhatsApp client is not ready" });
+    }
+
+    let formattedId = String(number).trim();
+    if (!formattedId.endsWith("@g.us") && !formattedId.endsWith("@newsletter")) {
+      if (formattedId.startsWith("+")) formattedId = formattedId.substring(1);
+      formattedId = formattedId.replace(/[^\d]/g, "");
+      if (!formattedId.endsWith("@s.whatsapp.net")) formattedId += "@s.whatsapp.net";
+    }
+
+    logger.info(`Sending external document to: ${formattedId}`);
+
+    let docPayload;
+    let resolvedFileName = fileName || "DunDunMeals-Weekly-Menu.pdf";
+    let resolvedMime = mimetype || "application/pdf";
+
+    if (uploadedFile) {
+      docPayload = { url: uploadedFile.path };
+      resolvedFileName = fileName || uploadedFile.originalname || resolvedFileName;
+      resolvedMime = mimetype || uploadedFile.mimetype || resolvedMime;
+    } else if (documentBase64) {
+      const cleanBase64 = String(documentBase64).replace(/^data:[^;]+;base64,/, "");
+      docPayload = Buffer.from(cleanBase64, "base64");
+    } else {
+      docPayload = { url: String(documentUrl).trim() };
+    }
+
+    const result = await sock.sendMessage(formattedId, {
+      document: docPayload,
+      mimetype: resolvedMime,
+      fileName: resolvedFileName,
+      caption: caption !== undefined ? caption : (message || ""),
+    });
+
+    if (uploadedFile?.path && fs.existsSync(uploadedFile.path)) {
+      fs.unlinkSync(uploadedFile.path);
+    }
+
+    await recordChatContact({ number: formattedId });
+
+    res.json({
+      success: true,
+      message: "PDF document sent successfully",
+      messageId: result?.key?.id,
+      recipient: number,
+      fileName: resolvedFileName,
+      timestamp: new Date().toISOString(),
+    });
+  } catch (error) {
+    if (req.file?.path && fs.existsSync(req.file.path)) {
+      try { fs.unlinkSync(req.file.path); } catch {}
+    }
+    logger.error("Error sending external document:", error);
+    res
+      .status(500)
+      .json({ error: "Failed to send document", details: error.message });
   }
 });
 
@@ -655,6 +942,7 @@ app.post("/otp", async (req, res) => {
     const result = await sock.sendMessage(formattedNumber, {
       text: otpMessage,
     });
+    await recordChatContact({ number: formattedNumber });
 
     console.log("OTP message sent successfully:", {
       sessionId,
@@ -779,6 +1067,8 @@ Jio8 Customer Support`;
         });
     }
 
+    await recordChatContact({ number: formattedNumber, name: fullName });
+
     console.log("Initiate message sent successfully:", {
       sessionId,
       phoneNumber,
@@ -803,6 +1093,68 @@ Jio8 Customer Support`;
       error: "Failed to send initiate message",
       details: error.message,
     });
+  }
+});
+
+// Helper to format ISO timestamps into clean human-readable date/time strings
+function formatDateTime(isoString) {
+  if (!isoString) return "";
+  const d = new Date(isoString);
+  if (isNaN(d.getTime())) return isoString;
+  const pad = (n) => String(n).padStart(2, "0");
+  const year = d.getFullYear();
+  const month = pad(d.getMonth() + 1);
+  const day = pad(d.getDate());
+  const hours = pad(d.getHours());
+  const minutes = pad(d.getMinutes());
+  const seconds = pad(d.getSeconds());
+  return `${year}-${month}-${day} ${hours}:${minutes}:${seconds}`;
+}
+
+// CSV Export Endpoint for personal phone numbers that have chatted
+app.get("/api/export-contacts-csv", async (req, res) => {
+  try {
+    await loadChattedContactsFromRedis();
+    const contactsList = Array.from(chattedContactsCache.values());
+
+    // Sort by last active date descending (most recent interaction first, nulls at bottom)
+    contactsList.sort((a, b) => {
+      const timeA = a.lastActive ? new Date(a.lastActive).getTime() : 0;
+      const timeB = b.lastActive ? new Date(b.lastActive).getTime() : 0;
+      return timeB - timeA;
+    });
+
+    const csvRows = [
+      ["Phone Number", "Name", "Last Interaction Time", "Message Count"].join(","),
+    ];
+
+    for (const c of contactsList) {
+      // Excel text formula syntax (""=""...+number""""") forces Excel to evaluate as text without 6.01E+11 scientific notation
+      const formattedNum = `"=""+${c.number}"""`;
+      const escapedName = `"${(c.name || "Unknown").replace(/"/g, '""')}"`;
+      const lastInteraction = c.lastActive ? `"${formatDateTime(c.lastActive)}"` : '"null"';
+      const count = c.messageCount || 1;
+
+      csvRows.push(
+        [formattedNum, escapedName, lastInteraction, count].join(","),
+      );
+    }
+
+    // UTF-8 Byte Order Mark (\uFEFF) forces Excel to render UTF-8 symbols & Chinese characters correctly
+    const bom = "\uFEFF";
+    const csvContent = bom + csvRows.join("\r\n");
+
+    res.setHeader("Content-Type", "text/csv; charset=utf-8");
+    res.setHeader(
+      "Content-Disposition",
+      'attachment; filename="whatsapp_chatted_contacts.csv"',
+    );
+    res.status(200).send(csvContent);
+  } catch (error) {
+    logger.error("Error generating contacts CSV:", error);
+    res
+      .status(500)
+      .json({ error: "Failed to export contacts CSV", details: error.message });
   }
 });
 
@@ -833,8 +1185,8 @@ process.on("uncaughtException", (err) => {
 });
 
 const PORT = process.env.PORT || 8080;
-server.listen(PORT, () => {
-  logger.info(`Server running on http://localhost:${PORT}`);
-  console.log("Server running on http://localhost:8080");
+server.listen(PORT, "0.0.0.0", () => {
+  logger.info(`Server running on http://0.0.0.0:${PORT}`);
+  console.log(`Server running on port ${PORT}`);
   connectToWhatsApp();
 });
